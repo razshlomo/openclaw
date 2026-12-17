@@ -663,6 +663,69 @@ describe("WhatsAppConnectionController", () => {
     },
   );
 
+  it("retries an unconfirmed socket close before releasing ownership", async () => {
+    const sock = createSocketWithTransportEmitter();
+    sock.end.mockRejectedValueOnce(new Error("end failed"));
+    sock.ws.close.mockRejectedValueOnce(new Error("websocket close failed"));
+    let closedAtRelease: boolean | undefined;
+    connectionOwnerMocks.release.mockImplementationOnce(async () => {
+      closedAtRelease = sock.ws.isClosed;
+    });
+    queueConnectedSocket(sock);
+    await open("close-retry");
+
+    await expect(controller.shutdown()).rejects.toThrow("socket close could not be confirmed");
+    expect(sock.end).toHaveBeenCalledTimes(2);
+    expect(closedAtRelease).toBe(true);
+  });
+
+  it("bounds the socket close retry and releases ownership when it hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      const sock = createSocketWithTransportEmitter();
+      sock.end
+        .mockRejectedValueOnce(new Error("end failed"))
+        .mockReturnValueOnce(new Promise<void>(() => {}));
+      sock.ws.close.mockRejectedValue(new Error("websocket close failed"));
+      queueConnectedSocket(sock);
+      await open("close-retry-hang");
+      const shutdown = expect(controller.shutdown()).rejects.toThrow(
+        "socket close could not be confirmed",
+      );
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(sock.end).toHaveBeenCalledTimes(2);
+      expect(connectionOwnerMocks.release).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await shutdown;
+      expect(connectionOwnerMocks.release).toHaveBeenCalledOnce();
+
+      await expect(controller.shutdown()).resolves.toBeUndefined();
+      expect(sock.end).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports both the cleanup and the release failure", async () => {
+    waitForCredsSaveQueueWithTimeoutMock.mockResolvedValueOnce("timed_out");
+    const releaseError = new Error("owner release failed");
+    connectionOwnerMocks.release.mockRejectedValueOnce(releaseError);
+    queueConnectedSocket();
+    await open("double-failure");
+
+    const error: unknown = await controller.shutdown().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors).toEqual([
+      expect.objectContaining({
+        message: expect.stringContaining("credential persistence did not drain"),
+      }),
+      releaseError,
+    ]);
+    await expect(controller.shutdown()).resolves.toBeUndefined();
+    expect(connectionOwnerMocks.release).toHaveBeenCalledTimes(2);
+  });
+
   it("tracks real websocket frame activity in the connection snapshot", async () => {
     vi.useFakeTimers();
     const controllerValue = createController({ keepAlive: true, heartbeatSeconds: 1 });

@@ -36,6 +36,7 @@ const LOGGED_OUT_STATUS = 401;
 const POST_PAIRING_RESTART_STATUS = 515;
 const TIMED_OUT_STATUS = 408;
 const SHUTDOWN_CREDS_DRAIN_GRACE_MS = 60_000;
+const SHUTDOWN_SOCKET_CLOSE_RETRY_MS = 15_000;
 const WHATSAPP_LOGIN_RESTART_MESSAGE =
   "WhatsApp asked for a restart after pairing (code 515); waiting for creds to save…";
 const WHATSAPP_LOGIN_TIMEOUT_RESTART_MESSAGE =
@@ -352,6 +353,7 @@ export class WhatsAppConnectionController {
   private connectionOwnerLeasePromise: Promise<void> | null = null;
   private connectionSetupPromise: Promise<WhatsAppLiveConnection> | null = null;
   private pendingSocketCleanup: WhatsAppSocketCleanup | null = null;
+  private shutdownCleanupFailed = false;
   private shuttingDown = false;
   private readonly ownerAcquireAbortController = new AbortController();
   private readonly setupAbortController = new AbortController();
@@ -784,19 +786,45 @@ export class WhatsAppConnectionController {
     this.stopDisconnectRetries();
     await this.connectionSetupPromise?.catch(() => {});
     await this.connectionOwnerLeasePromise?.catch(() => {});
-    // A restart builds a new controller and never retries this cleanup, so a
-    // cleanup failure must not keep the owner lease: give the creds queue one
-    // last bounded wait, release, then report the original failure.
-    let cleanupError: unknown;
-    let cleanupFailed = false;
+    // A repeated call after a failed cleanup only retries the release, not the long waits.
+    if (this.shutdownCleanupFailed) {
+      await this.releaseOwnership();
+      return;
+    }
     try {
       await this.closeCurrentConnection();
       await this.finishPendingSocketCleanup();
-    } catch (error) {
-      cleanupError = error;
-      cleanupFailed = true;
+    } catch (cleanupError) {
+      // A restart never retries this cleanup, so a bounded last attempt precedes the release.
+      await this.retryUnconfirmedSocketClose();
       await waitForCredsSaveQueueWithTimeout(this.authDir, SHUTDOWN_CREDS_DRAIN_GRACE_MS);
+      this.shutdownCleanupFailed = true;
+      try {
+        await this.releaseOwnership();
+      } catch (releaseError) {
+        throw new AggregateError(
+          [cleanupError, releaseError],
+          "WhatsApp shutdown cleanup and owner release failed",
+          { cause: releaseError },
+        );
+      }
+      throw cleanupError;
     }
+    await this.releaseOwnership();
+  }
+
+  private async retryUnconfirmedSocketClose(): Promise<void> {
+    if (!this.pendingSocketCleanup || this.pendingSocketCleanup.socketClosed) {
+      return;
+    }
+    await raceWithTimeout(
+      this.finishPendingSocketCleanup().catch(() => {}),
+      SHUTDOWN_SOCKET_CLOSE_RETRY_MS,
+      () => {},
+    );
+  }
+
+  private async releaseOwnership(): Promise<void> {
     try {
       this.runtimeContextLease?.dispose();
     } finally {
@@ -816,9 +844,6 @@ export class WhatsAppConnectionController {
           this.retainedOwnerReleaseLease = null;
         }
       }
-    }
-    if (cleanupFailed) {
-      throw cleanupError;
     }
   }
 
