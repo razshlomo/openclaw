@@ -287,10 +287,11 @@ export async function resolveWhatsAppPollVote(
 
 /**
  * A poll deleted for everyone takes its stored question, voters and secret
- * with it. Only the creator (or the linked phone itself) can delete it, and
- * only in the chat it was recorded for. True once the poll is gone; false for
- * anything else, which then continues as before. Transient store failures
- * propagate so durable ingress replays the deletion.
+ * with it, in the chat it was recorded for. Only a deletion by the creator or
+ * the linked phone is honored: a group admin can delete another member's poll
+ * in WhatsApp, but that poll stays stored here until it expires. True once the
+ * poll is gone; false for anything else, which then continues as before.
+ * Transient store failures propagate so durable ingress replays the deletion.
  */
 export async function resolveWhatsAppPollRevoke(
   msg: WAMessage,
