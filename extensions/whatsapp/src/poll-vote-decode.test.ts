@@ -205,7 +205,7 @@ describe("decodeWhatsAppPollVote", () => {
     ["an empty payload", { encPayload: "", encIv: iv64 }],
     ["a non-base64 payload", { encPayload: "@@@@", encIv: iv64 }],
     ["a base64url payload", { encPayload: `-_${payload64.slice(2)}`, encIv: iv64 }],
-    ["an unpadded payload", { encPayload: payload64.replace(/=+$/, ""), encIv: iv64 }],
+    ["an unpadded payload", { encPayload: payload64.replace(/[=]+$/, ""), encIv: iv64 }],
     ["a numeric payload", { encPayload: 42, encIv: iv64 }],
     ["an object payload", { encPayload: { type: "Buffer", data: payload64 }, encIv: iv64 }],
     ["a missing IV", { encPayload: payload64 }],
