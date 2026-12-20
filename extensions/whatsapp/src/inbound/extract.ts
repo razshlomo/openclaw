@@ -10,6 +10,11 @@ import { isRecord, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runti
 import { resolveComparableIdentity, type WhatsAppReplyContext } from "../identity.js";
 import { jidToE164 } from "../targets-runtime.js";
 import { parseVcard } from "../vcard.js";
+import {
+  extractWhatsAppInteractiveText,
+  isWhatsAppInteractiveMessage,
+  whatsAppInteractiveMarker,
+} from "./interactive-text.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
 import { findWhatsAppPollCreation } from "./poll-creation.js";
 import type { WhatsAppStructuredContactContext } from "./types.js";
@@ -216,6 +221,11 @@ export function extractText(source: WhatsAppInboundMessageSource): string | unde
     if (interactiveSelection) {
       return interactiveSelection.trim();
     }
+    // List, buttons, template and native-flow menus: body plus numbered options.
+    const interactiveMenu = extractWhatsAppInteractiveText(candidate);
+    if (interactiveMenu) {
+      return interactiveMenu;
+    }
     const poll = findWhatsAppPollCreation(candidate)?.poll;
     if (poll) {
       const question = poll.name?.trim();
@@ -234,7 +244,8 @@ export function extractText(source: WhatsAppInboundMessageSource): string | unde
     extractContactPlaceholder(projection) ??
     (extracted && extracted !== message
       ? extractContactPlaceholder(extracted as proto.IMessage | undefined)
-      : undefined)
+      : undefined) ??
+    whatsAppInteractiveMarker(message)
   );
 }
 
@@ -423,7 +434,7 @@ export function describeReplyContext(
 
 /**
  * Fast check that a Baileys message carries user-visible inbound content
- * (text, media, contact, location, button/list selection). Returns false for
+ * (text, media, contact, location, button/list selection, list/button menu). Returns false for
  * protocol/receipt/typing notifications that arrive on the same
  * `messages.upsert` stream as real messages but should not trigger pairing
  * access-control side effects.
@@ -440,7 +451,8 @@ export function hasInboundUserContent(source: WhatsAppInboundMessageSource): boo
         message.buttonsResponseMessage ||
         message.listResponseMessage ||
         message.templateButtonReplyMessage ||
-        message.interactiveResponseMessage,
+        message.interactiveResponseMessage ||
+        isWhatsAppInteractiveMessage(message),
     ),
   );
 }

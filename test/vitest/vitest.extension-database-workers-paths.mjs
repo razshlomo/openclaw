@@ -146,6 +146,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/whatsapp/src/monitor-inbox.append.test.ts",
   "extensions/whatsapp/src/monitor-inbox.debounce-policy.test.ts",
   "extensions/whatsapp/src/monitor-inbox.delivery-and-dedupe.test.ts",
+  "extensions/whatsapp/src/monitor-inbox.interactive-menu.test.ts",
   "extensions/whatsapp/src/monitor-inbox.media-and-session.test.ts",
   "extensions/whatsapp/src/monitor-inbox.metadata-cache.test.ts",
   "extensions/whatsapp/src/monitor-inbox.policy.test.ts",
