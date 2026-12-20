@@ -13,7 +13,7 @@ import { parseVcard } from "../vcard.js";
 import {
   extractWhatsAppInteractiveText,
   isWhatsAppInteractiveMessage,
-  whatsAppInteractiveMarker,
+  whatsAppInteractivePlaceholder,
 } from "./interactive-text.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
 import { findWhatsAppPollCreation } from "./poll-creation.js";
@@ -245,7 +245,7 @@ export function extractText(source: WhatsAppInboundMessageSource): string | unde
     (extracted && extracted !== message
       ? extractContactPlaceholder(extracted as proto.IMessage | undefined)
       : undefined) ??
-    whatsAppInteractiveMarker(message)
+    whatsAppInteractivePlaceholder(message)
   );
 }
 

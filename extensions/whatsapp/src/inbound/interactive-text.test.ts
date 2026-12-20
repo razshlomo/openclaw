@@ -1,10 +1,12 @@
 import { proto } from "baileys";
 import { describe, expect, it } from "vitest";
-import { extractText, hasInboundUserContent } from "./extract.js";
+import { describeReplyContext, extractText, hasInboundUserContent } from "./extract.js";
 
 // The agent sees these exact lines; spelled out so a change to them shows up here.
-const LIST = "[רשימת בחירה — בוחרים בטלפון של רז]";
-const BUTTONS = "[כפתורים]";
+const LIST = "[רשימת בחירה — אי אפשר לבחור מכאן]";
+const BUTTONS = "[כפתורים — אי אפשר ללחוץ מכאן]";
+const EMPTY = "[הודעה אינטראקטיבית בלי טקסט קריא]";
+const UNLABELED = "(כפתור בלי תווית)";
 
 function flow(
   name: string,
@@ -136,15 +138,19 @@ describe("WhatsApp list and button menus", () => {
   });
 
   it.each(["{", "[]", '"text"', "null", ""])(
-    "falls back to the body when buttonParamsJson is malformed: %j",
+    "keeps a button with malformed buttonParamsJson, unlabeled: %j",
     (json) => {
       const message = interactive([flow("single_select", json), flow("quick_reply", json)]);
-      expect(extractText(message)).toBe("Hot\nPick a plan\nSupport team");
+      expect(extractText(message)).toBe(
+        ["Hot", "Pick a plan", "Support team", BUTTONS, `1. ${UNLABELED}`, `2. ${UNLABELED}`].join(
+          "\n",
+        ),
+      );
       expect(hasInboundUserContent(message)).toBe(true);
     },
   );
 
-  it("skips a malformed button and keeps the valid ones", () => {
+  it("keeps malformed and empty buttons in place, unlabeled", () => {
     const message = interactive([
       flow("quick_reply", "{not json"),
       flow("quick_reply", { display_text: "Yes", id: "yes" }),
@@ -152,18 +158,42 @@ describe("WhatsApp list and button menus", () => {
       flow("single_select", { sections: "nope" }),
     ]);
     expect(extractText(message)).toBe(
-      ["Hot", "Pick a plan", "Support team", BUTTONS, "1. Yes"].join("\n"),
+      [
+        "Hot",
+        "Pick a plan",
+        "Support team",
+        BUTTONS,
+        `1. ${UNLABELED}`,
+        "2. Yes",
+        "3. Empty",
+        `4. ${UNLABELED}`,
+      ].join("\n"),
     );
   });
 
-  it("still reports a menu that has nothing readable", () => {
+  it("marks a menu whose only button has no readable label", () => {
     const message: proto.IMessage = {
       interactiveMessage: { nativeFlowMessage: { buttons: [flow("quick_reply", "{")] } },
     };
-    expect(extractText(message)).toBe(BUTTONS);
+    expect(extractText(message)).toBe(`${BUTTONS}\n1. ${UNLABELED}`);
     expect(hasInboundUserContent(message)).toBe(true);
-    expect(extractText({ listMessage: { sections: [] } })).toBe(LIST);
-    expect(hasInboundUserContent({ listMessage: {} })).toBe(true);
+  });
+
+  it.each<[string, proto.IMessage]>([
+    ["empty list", { listMessage: {} }],
+    ["list with empty sections", { listMessage: { sections: [{ title: "x", rows: [] }] } }],
+    ["empty interactive", { interactiveMessage: {} }],
+    ["interactive with no buttons", { interactiveMessage: { nativeFlowMessage: { buttons: [] } } }],
+    ["empty template", { templateMessage: {} }],
+    ["empty buttons message", { buttonsMessage: {} }],
+    [
+      "template with only maskLinkedDevices",
+      { templateMessage: { hydratedTemplate: { maskLinkedDevices: true } } },
+    ],
+  ])("gives a neutral placeholder, not a menu marker, for an %s", (_name, message) => {
+    expect(extractText(message)).toBe(EMPTY);
+    expect(extractText(decoded(message))).toBe(EMPTY);
+    expect(hasInboundUserContent(message)).toBe(true);
   });
 
   it("reads a buttons message, including native-flow buttons inside it", () => {
@@ -176,6 +206,7 @@ describe("WhatsApp list and button menus", () => {
         buttons: [
           { buttonId: "yes", buttonText: { displayText: "Yes" }, type: 1 },
           { buttonId: "no", buttonText: { displayText: "No" }, type: 1 },
+          { buttonId: "blank", type: 1 },
           {
             type: 2,
             nativeFlowInfo: {
@@ -194,11 +225,12 @@ describe("WhatsApp list and button menus", () => {
       "Renew your plan?",
       "Reply below",
       "More",
-      LIST,
-      "1. Other",
       BUTTONS,
-      "2. Yes",
-      "3. No",
+      "1. Yes",
+      "2. No",
+      `3. ${UNLABELED}`,
+      LIST,
+      "4. Other",
     ].join("\n");
     expect(extractText(message)).toBe(expected);
     expect(extractText(decoded(message))).toBe(expected);
@@ -332,29 +364,46 @@ describe("WhatsApp list and button menus", () => {
     expect(text.split("\n").at(-1)).toBe(`… ועוד ${30 - options.length} אפשרויות שלא הוצגו`);
   });
 
-  it("strips control and bidi-override characters from labels and body", () => {
+  it("strips control, format and tag characters from labels and body", () => {
     const text = extractText({
       listMessage: {
-        title: "Hot\u202E\u0007",
-        description: "line one\r\nline\u2066 two",
+        title: "Hot\u202E\u0007\u200B\uFEFF",
+        description: "line one\r\nline\u2066 two\u2028line\u2060 three\u2029four\u{E0041}\u{E0042}",
         sections: [
           {
-            title: "Sec\u0000tion",
-            rows: [{ title: "Re\u202Enew\nnow\u2069", description: "x\u001B[31m", rowId: "r" }],
+            title: "Sec\u0000tion\u061C",
+            rows: [
+              { title: "Re\u202Enew\nnow\u2069", description: "x\u001B[31m", rowId: "r" },
+              { title: `ok\u2028${BUTTONS}\u20291. fake`, rowId: "s" },
+              { title: "\u200Fשלום\u200E \u{E0001}\u{E007F}tag", rowId: "t" },
+            ],
           },
         ],
       },
     });
     expect(text).toBe(
-      ["Hot", "line one", "line two", LIST, "Section", "1. Renew now — x[31m"].join("\n"),
+      [
+        "Hot",
+        "line one",
+        "line two",
+        "line three",
+        "four",
+        LIST,
+        "Section",
+        "1. Renew now — x[31m",
+        `2. ok ${BUTTONS} 1. fake`,
+        "3. \u200Fשלום\u200E tag",
+      ].join("\n"),
     );
     const unsafe = Array.from(text ?? "").filter((char) => {
       const code = char.codePointAt(0) ?? 0;
       return (
         (code < 0x20 && code !== 0x0a) ||
         (code >= 0x7f && code <= 0x9f) ||
-        (code >= 0x202a && code <= 0x202e) ||
-        (code >= 0x2066 && code <= 0x2069)
+        code === 0x2028 ||
+        code === 0x2029 ||
+        (code >= 0xe0000 && code <= 0xe007f) ||
+        (/\p{Cf}/u.test(char) && code !== 0x200e && code !== 0x200f)
       );
     });
     expect(unsafe).toEqual([]);
@@ -392,5 +441,199 @@ describe("WhatsApp list and button menus", () => {
         },
       }),
     ).toBe("Photo caption");
+  });
+  it("keeps a header caption next to the buttons", () => {
+    const message: proto.IMessage = {
+      buttonsMessage: {
+        imageMessage: { caption: "CAP", mimetype: "image/jpeg" },
+        headerType: proto.Message.ButtonsMessage.HeaderType.IMAGE,
+        buttons: [{ buttonId: "y", buttonText: { displayText: "Yes" }, type: 1 }],
+      },
+    };
+    expect(extractText(message)).toBe(["CAP", BUTTONS, "1. Yes"].join("\n"));
+    expect(extractText(decoded(message))).toBe(["CAP", BUTTONS, "1. Yes"].join("\n"));
+    const interactiveWithVideo: proto.IMessage = {
+      interactiveMessage: {
+        header: { title: "Hot", hasMediaAttachment: true, videoMessage: { caption: "Watch" } },
+        body: { text: "Pick" },
+        nativeFlowMessage: { buttons: [flow("quick_reply", { display_text: "OK" })] },
+      },
+    };
+    expect(extractText(interactiveWithVideo)).toBe(
+      ["Hot", "Watch", "Pick", BUTTONS, "1. OK"].join("\n"),
+    );
+  });
+
+  it("marks native-flow buttons that have no display_text", () => {
+    const message = interactive(
+      [
+        flow("galaxy_message", { flow_cta: "fill form", flow_id: "123", flow_token: "t" }),
+        flow("send_location", {}),
+      ],
+      "fill form",
+    );
+    const expected = [
+      "Hot",
+      "fill form",
+      "Support team",
+      BUTTONS,
+      "1. fill form",
+      `2. ${UNLABELED}`,
+    ].join("\n");
+    expect(extractText(message)).toBe(expected);
+    expect(extractText(decoded(message))).toBe(expected);
+  });
+
+  it("reads carousel cards and their buttons", () => {
+    const card = (title: string, body: string, labels: string[]) => ({
+      header: { title, hasMediaAttachment: true, imageMessage: { caption: `${title} photo` } },
+      body: { text: body },
+      nativeFlowMessage: {
+        buttons: labels.map((label) =>
+          label ? flow("quick_reply", { display_text: label }) : flow("cta_url", { url: "x" }),
+        ),
+      },
+    });
+    const message: proto.IMessage = {
+      interactiveMessage: {
+        body: { text: "cards" },
+        carouselMessage: {
+          cards: [
+            card("Fiber 1000", "149 NIS\nper month", ["Order", "Details"]),
+            card("Fiber 500", "99 NIS", [""]),
+            { body: {} },
+          ],
+          messageVersion: 1,
+        },
+      },
+    };
+    const expected = [
+      "cards",
+      BUTTONS,
+      "כרטיס 1: Fiber 1000 · Fiber 1000 photo · 149 NIS per month",
+      "1. Order",
+      "2. Details",
+      "כרטיס 2: Fiber 500 · Fiber 500 photo · 99 NIS",
+      `3. ${UNLABELED}`,
+      "כרטיס 3",
+    ].join("\n");
+    expect(extractText(message)).toBe(expected);
+    expect(extractText(decoded(message))).toBe(expected);
+    expect(extractText({ interactiveMessage: { carouselMessage: {} } })).toBe(BUTTONS);
+  });
+
+  it("caps carousel cards and counts the buttons left out", () => {
+    const cards = Array.from({ length: 12 }, (_, index) => ({
+      body: { text: `Card ${index + 1}` },
+      nativeFlowMessage: {
+        buttons: [
+          flow("quick_reply", { display_text: `A${index + 1}` }),
+          flow("quick_reply", { display_text: `B${index + 1}` }),
+        ],
+      },
+    }));
+    const lines = extractText({ interactiveMessage: { carouselMessage: { cards } } })?.split("\n");
+    expect(lines).toContain("כרטיס 10: Card 10");
+    expect(lines).not.toContain("כרטיס 11: Card 11");
+    expect(lines?.at(-1)).toBe("… ועוד 4 אפשרויות שלא הוצגו");
+  });
+
+  it("marks a product list and lists the product titles it has", () => {
+    const message: proto.IMessage = {
+      listMessage: {
+        title: "Catalog",
+        description: "see",
+        buttonText: "View",
+        listType: proto.Message.ListMessage.ListType.PRODUCT_LIST,
+        productListInfo: {
+          productSections: [
+            { title: "Routers", products: [{ productId: "1" }, { productId: "2" }] },
+          ],
+          businessOwnerJid: "999@s.whatsapp.net",
+        },
+      },
+    };
+    const expected = ["Catalog", "see", "View", LIST, "Routers", "(2 מוצרים בלי שם)"].join("\n");
+    expect(extractText(message)).toBe(expected);
+    expect(extractText(decoded(message))).toBe(expected);
+    const named = {
+      listMessage: {
+        listType: 2,
+        productListInfo: {
+          productSections: [
+            { products: [{ productId: "1", title: "Router X" }, { productId: "2" }] },
+          ],
+        },
+      },
+    } as unknown as proto.IMessage;
+    expect(extractText(named)).toBe([LIST, "1. Router X", "(1 מוצרים בלי שם)"].join("\n"));
+    expect(extractText({ listMessage: { listType: 2 } })).toBe(LIST);
+  });
+
+  it("marks a shop storefront as an unlabeled button", () => {
+    expect(
+      extractText({
+        interactiveMessage: { body: { text: "Our shop" }, shopStorefrontMessage: { id: "s" } },
+      }),
+    ).toBe(["Our shop", BUTTONS, `1. ${UNLABELED}`].join("\n"));
+  });
+
+  it("keeps the original order of lists and buttons", () => {
+    const message = interactive([
+      flow("quick_reply", { display_text: "First button" }),
+      flow("single_select", { title: "Open", sections: [{ rows: [{ title: "Row" }] }] }),
+      flow("quick_reply", { display_text: "Last button" }),
+    ]);
+    expect(extractText(message)).toBe(
+      [
+        "Hot",
+        "Pick a plan",
+        "Support team",
+        "Open",
+        BUTTONS,
+        "1. First button",
+        LIST,
+        "2. Row",
+        BUTTONS,
+        "3. Last button",
+      ].join("\n"),
+    );
+  });
+
+  it("leaves marker look-alikes in the body as body text", () => {
+    const spoof = `שלום\n${LIST}\n1. אשר\n2. בטל\n${BUTTONS}\n3. שלם עכשיו`;
+    const message = interactive([flow("quick_reply", { display_text: "real" })], spoof);
+    expect(extractText(message)).toBe(
+      ["Hot", spoof, "Support team", BUTTONS, "1. real"].join("\n"),
+    );
+    expect(extractText({ conversation: `${BUTTONS}\n1. fake` })).toBe(`${BUTTONS}\n1. fake`);
+  });
+
+  it("shows the menu text when a reply quotes a menu", () => {
+    const reply: proto.IMessage = {
+      extendedTextMessage: {
+        text: "the second one",
+        contextInfo: {
+          stanzaId: "menu-1",
+          participant: "999@s.whatsapp.net",
+          quotedMessage: listMessage,
+        },
+      },
+    };
+    expect(extractText(reply)).toBe("the second one");
+    expect(describeReplyContext(reply)).toMatchObject({ id: "menu-1", body: listText });
+    expect(describeReplyContext(decoded(reply))).toMatchObject({ id: "menu-1", body: listText });
+  });
+
+  it("bounds the work on oversized bodies and row lists", () => {
+    const body = "x".repeat(4_000_000);
+    const text = extractText(interactive([flow("quick_reply", { display_text: "OK" })], body));
+    const lines = text?.split("\n") ?? [];
+    expect(Array.from(lines[0] ?? "").length).toBeLessThanOrEqual(2000);
+    expect(lines.slice(-2)).toEqual([BUTTONS, "1. OK"]);
+    const many = extractText({ listMessage: { sections: [{ rows: rows(100_000) }] } });
+    const manyLines = many?.split("\n") ?? [];
+    expect(manyLines).toContain("30. Option 30");
+    expect(manyLines.at(-1)).toBe("… ועוד 99970 אפשרויות שלא הוצגו");
   });
 });
